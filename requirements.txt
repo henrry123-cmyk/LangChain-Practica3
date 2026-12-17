@@ -1,0 +1,12 @@
+agno==3.3.2
+google-genai
+pypdf
+duckduckgo-search
+fastapi
+uvicorn
+python-dotenv
+psycopg[binary]
+pgvector
+sqlalchemy[asyncio]
+python-multipart
+itsdangerous
