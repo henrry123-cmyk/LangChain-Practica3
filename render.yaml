@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: casa-sazon-api
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn agente:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: GOOGLE_MODEL
+        value: gemini-3.5-flash-lite
+      - key: EMBEDDING_MODEL
+        value: gemini-embedding-001
+      - key: SUPABASE_DB_URL
+        sync: false
+      - key: APP_SECRET_KEY
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
