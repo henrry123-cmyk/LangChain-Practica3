@@ -974,6 +974,33 @@ button:disabled {
   margin: 0 0 10px;
 }
 
+.message-citations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 12px;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.message-citations strong {
+  color: var(--ink);
+}
+
+.message-citations span {
+  padding: 3px 8px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.message-citations a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .user-bubble {
   max-width: min(78%, 530px);
   padding: 11px 15px;

@@ -2,8 +2,6 @@ export const API_BASE = (
   import.meta.env.VITE_API_URL || 'http://localhost:7777'
 ).replace(/\/$/, '')
 
-export const AGENT_ID = import.meta.env.VITE_AGENT_ID || 'chef-personal-ia'
-
 export interface User {
   id: string
   email: string
@@ -16,16 +14,21 @@ export interface AuthResponse {
 }
 
 export interface ChatSession {
-  session_id: string
-  session_name?: string | null
+  thread_id: string
+  name: string
   created_at?: string | null
   updated_at?: string | null
 }
 
-export interface SessionRun {
-  run_input?: string | { content?: string } | null
-  content?: string | null
-  messages?: Array<{ role?: string; content?: string | { text?: string } }>
+export interface Citation {
+  name: string
+  url?: string
+}
+
+export interface ChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+  sources?: Citation[]
 }
 
 export interface UploadedDocument {
@@ -59,80 +62,63 @@ export async function apiRequest<T>(
   return (await response.json()) as T
 }
 
-export async function listSessions(
-  token: string,
-  userId: string,
-): Promise<ChatSession[]> {
-  const query = new URLSearchParams({
-    type: 'agent',
-    component_id: AGENT_ID,
-    user_id: userId,
-    limit: '100',
-  })
-  const result = await apiRequest<{ data?: ChatSession[] }>(
-    `/sessions?${query}`,
+export async function listSessions(token: string): Promise<ChatSession[]> {
+  const result = await apiRequest<{ conversations: ChatSession[] }>(
+    '/api/conversations',
     token,
   )
-  return result.data || []
+  return result.conversations
 }
 
 export async function createSession(
   token: string,
-  userId: string,
   name = 'Nueva conversación',
 ): Promise<ChatSession> {
-  return apiRequest<ChatSession>('/sessions?type=agent', token, {
+  return apiRequest<ChatSession>('/api/conversations', token, {
     method: 'POST',
-    body: JSON.stringify({
-      session_name: name,
-      user_id: userId,
-      agent_id: AGENT_ID,
-    }),
+    body: JSON.stringify({ name }),
   })
 }
 
-export async function getSessionRuns(
+export async function getSessionMessages(
   token: string,
-  userId: string,
-  sessionId: string,
-): Promise<SessionRun[]> {
-  const query = new URLSearchParams({
-    type: 'agent',
-    user_id: userId,
-    limit: '100',
-  })
-  const result = await apiRequest<SessionRun[] | { data?: SessionRun[] }>(
-    `/sessions/${encodeURIComponent(sessionId)}/runs?${query}`,
+  threadId: string,
+): Promise<ChatMessage[]> {
+  const result = await apiRequest<{ messages: ChatMessage[] }>(
+    `/api/conversations/${encodeURIComponent(threadId)}/messages`,
     token,
   )
-  return Array.isArray(result) ? result : result.data || []
+  return result.messages
+}
+
+export async function sendChatMessage(
+  token: string,
+  threadId: string,
+  message: string,
+): Promise<{ answer: string; sources: Citation[] }> {
+  return apiRequest('/api/chat', token, {
+    method: 'POST',
+    body: JSON.stringify({ thread_id: threadId, message }),
+  })
 }
 
 export async function renameSession(
   token: string,
-  userId: string,
-  sessionId: string,
+  threadId: string,
   name: string,
 ): Promise<void> {
-  const query = new URLSearchParams({ type: 'agent', user_id: userId })
-  await apiRequest(
-    `/sessions/${encodeURIComponent(sessionId)}/rename?${query}`,
-    token,
-    {
-      method: 'POST',
-      body: JSON.stringify({ session_name: name }),
-    },
-  )
+  await apiRequest(`/api/conversations/${encodeURIComponent(threadId)}`, token, {
+    method: 'PATCH',
+    body: JSON.stringify({ name }),
+  })
 }
 
 export async function deleteSession(
   token: string,
-  userId: string,
-  sessionId: string,
+  threadId: string,
 ): Promise<void> {
-  const query = new URLSearchParams({ type: 'agent', user_id: userId })
   await apiRequest(
-    `/sessions/${encodeURIComponent(sessionId)}?${query}`,
+    `/api/conversations/${encodeURIComponent(threadId)}`,
     token,
     { method: 'DELETE' },
   )

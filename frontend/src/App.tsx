@@ -19,26 +19,23 @@ import {
 } from 'lucide-react'
 
 import {
-  AGENT_ID,
-  API_BASE,
   apiRequest,
   createSession,
   deleteSession,
-  getSessionRuns,
+  getSessionMessages,
   listSessions,
   renameSession,
+  sendChatMessage,
 } from './api'
 import type {
   AuthResponse,
+  ChatMessage,
   ChatSession,
   UploadedDocument,
   User,
 } from './api'
 
-type Message = {
-  role: 'user' | 'assistant'
-  content: string
-}
+type Message = ChatMessage
 
 type AuthMode = 'login' | 'register'
 
@@ -47,16 +44,8 @@ function getErrorMessage(error: unknown): string {
 }
 
 function sessionTitle(session: ChatSession): string {
-  return session.session_name?.trim() || 'Nueva conversación'
+  return session.name?.trim() || 'Nueva conversación'
 }
-
-function runText(value: SessionRunText): string {
-  if (typeof value === 'string') return value
-  if (value && typeof value.content === 'string') return value.content
-  return ''
-}
-
-type SessionRunText = string | { content?: string } | null | undefined
 
 function AuthScreen({
   onAuthenticated,
@@ -174,93 +163,6 @@ function AuthScreen({
   )
 }
 
-function readRunEvent(event: Record<string, unknown>): {
-  content?: string
-  type: string
-  toolName?: string
-} {
-  let payload: Record<string, unknown> = event
-  if (typeof event.data === 'string') {
-    try {
-      const parsed: unknown = JSON.parse(event.data)
-      if (parsed && typeof parsed === 'object') {
-        payload = parsed as Record<string, unknown>
-      }
-    } catch {
-      return { type: String(event.event || ''), content: event.data }
-    }
-  } else if (event.data && typeof event.data === 'object') {
-    payload = event.data as Record<string, unknown>
-  }
-
-  const type = String(payload.event || event.event || payload.type || '')
-  const content =
-    typeof payload.content === 'string'
-      ? payload.content
-      : typeof payload.delta === 'string'
-        ? payload.delta
-        : undefined
-  const tool =
-    payload.tool && typeof payload.tool === 'object'
-      ? (payload.tool as Record<string, unknown>)
-      : undefined
-  const toolName =
-    typeof payload.tool_name === 'string'
-      ? payload.tool_name
-      : typeof tool?.tool_name === 'string'
-        ? tool.tool_name
-        : undefined
-
-  return { type, content, toolName }
-}
-
-function extractJsonObjects(buffer: string): {
-  events: Record<string, unknown>[]
-  remainder: string
-} {
-  const events: Record<string, unknown>[] = []
-  let start = -1
-  let depth = 0
-  let inString = false
-  let escaped = false
-
-  for (let index = 0; index < buffer.length; index += 1) {
-    const character = buffer[index]
-    if (start < 0) {
-      if (character === '{') {
-        start = index
-        depth = 1
-      }
-      continue
-    }
-
-    if (inString) {
-      if (escaped) escaped = false
-      else if (character === '\\') escaped = true
-      else if (character === '"') inString = false
-      continue
-    }
-
-    if (character === '"') inString = true
-    else if (character === '{') depth += 1
-    else if (character === '}') {
-      depth -= 1
-      if (depth === 0) {
-        const parsed: unknown = JSON.parse(buffer.slice(start, index + 1))
-        if (parsed && typeof parsed === 'object') {
-          events.push(parsed as Record<string, unknown>)
-        }
-        start = -1
-      }
-    }
-  }
-
-  return {
-    events,
-    remainder: start < 0 ? '' : buffer.slice(start),
-  }
-}
-
 function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem('chef_token') || '')
   const [user, setUser] = useState<User | null>(null)
@@ -318,14 +220,14 @@ function App() {
     if (!token || !userId) return
     let active = true
     Promise.all([
-      listSessions(token, userId),
+      listSessions(token),
       apiRequest<{ documents: UploadedDocument[] }>('/api/documents', token),
     ])
       .then(([nextSessions, documentResult]) => {
         if (!active) return
         setSessions(nextSessions)
         setDocuments(documentResult.documents)
-        setActiveSessionId((current) => current || nextSessions[0]?.session_id || '')
+        setActiveSessionId((current) => current || nextSessions[0]?.thread_id || '')
       })
       .catch((requestError: unknown) => {
         if (active) setError(getErrorMessage(requestError))
@@ -343,17 +245,9 @@ function App() {
     }
     let active = true
     setLoadingHistory(true)
-    getSessionRuns(token, userId, activeSessionId)
-      .then((runs) => {
+    getSessionMessages(token, activeSessionId)
+      .then((history) => {
         if (!active) return
-        const history: Message[] = []
-        for (const run of runs) {
-          const prompt = runText(run.run_input)
-          if (prompt) history.push({ role: 'user', content: prompt })
-          if (typeof run.content === 'string' && run.content) {
-            history.push({ role: 'assistant', content: run.content })
-          }
-        }
         setMessages(history)
       })
       .catch((requestError: unknown) => {
@@ -397,10 +291,12 @@ function App() {
     if (!token || !user) return
     setError('')
     try {
-      const created = await createSession(token, user.id)
+      const created = await createSession(token)
+      skipHistorySession.current = created.thread_id
       setSessions((current) => [created, ...current])
-      setActiveSessionId(created.session_id)
+      setActiveSessionId(created.thread_id)
       setMessages([])
+      setLoadingHistory(false)
       setSidebarOpen(false)
     } catch (requestError) {
       setError(getErrorMessage(requestError))
@@ -408,23 +304,25 @@ function App() {
   }
 
   async function selectConversation(sessionId: string) {
-    setActiveSessionId(sessionId)
-    setMessages([])
+    if (sessionId !== activeSessionId) {
+      setActiveSessionId(sessionId)
+      setMessages([])
+    }
     setSidebarOpen(false)
     setSessionMenuId('')
   }
 
   async function handleRename(session: ChatSession) {
-    if (!token || !user) return
+    if (!token) return
     const value = window.prompt('Nuevo nombre para la conversación:', sessionTitle(session))
     const name = value?.trim()
     if (!name || name === sessionTitle(session)) return
     try {
-      await renameSession(token, user.id, session.session_id, name)
+      await renameSession(token, session.thread_id, name)
       setSessions((current) =>
         current.map((item) =>
-          item.session_id === session.session_id
-            ? { ...item, session_name: name }
+          item.thread_id === session.thread_id
+            ? { ...item, name }
             : item,
         ),
       )
@@ -436,14 +334,14 @@ function App() {
   }
 
   async function handleDelete(session: ChatSession) {
-    if (!token || !user) return
+    if (!token) return
     if (!window.confirm(`¿Eliminar «${sessionTitle(session)}» y su historial?`)) return
     try {
-      await deleteSession(token, user.id, session.session_id)
-      const remaining = sessions.filter((item) => item.session_id !== session.session_id)
+      await deleteSession(token, session.thread_id)
+      const remaining = sessions.filter((item) => item.thread_id !== session.thread_id)
       setSessions(remaining)
-      if (activeSessionId === session.session_id) {
-        setActiveSessionId(remaining[0]?.session_id || '')
+      if (activeSessionId === session.thread_id) {
+        setActiveSessionId(remaining[0]?.thread_id || '')
         setMessages([])
       }
     } catch (requestError) {
@@ -451,19 +349,6 @@ function App() {
     } finally {
       setSessionMenuId('')
     }
-  }
-
-  function updateAssistantMessage(content: string) {
-    setMessages((current) => {
-      const next = [...current]
-      const last = next[next.length - 1]
-      if (last?.role === 'assistant') {
-        next[next.length - 1] = { ...last, content }
-      } else {
-        next.push({ role: 'assistant', content })
-      }
-      return next
-    })
   }
 
   async function sendMessage(value = draft) {
@@ -478,11 +363,12 @@ function App() {
     try {
       if (!sessionId) {
         const name = message.replace(/\s+/g, ' ').slice(0, 56)
-        const created = await createSession(token, user.id, name)
-        sessionId = created.session_id
+        const created = await createSession(token, name)
+        sessionId = created.thread_id
         skipHistorySession.current = sessionId
         setSessions((current) => [created, ...current])
         setActiveSessionId(sessionId)
+        setLoadingHistory(false)
       }
 
       setMessages((current) => [
@@ -491,67 +377,23 @@ function App() {
         { role: 'assistant', content: '' },
       ])
 
-      const form = new FormData()
-      form.set('message', message)
-      form.set('stream', 'true')
-      form.set('session_id', sessionId)
-      form.set('user_id', user.id)
-
-      const response = await fetch(`${API_BASE}/agents/${AGENT_ID}/runs`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: form,
+      setActivity('El chef está preparando la respuesta…')
+      const result = await sendChatMessage(token, sessionId, message)
+      setMessages((current) => {
+        const next = [...current]
+        const last = next[next.length - 1]
+        if (last?.role === 'assistant') {
+          next[next.length - 1] = {
+            ...last,
+            content: result.answer,
+            sources: result.sources,
+          }
+        }
+        return next
       })
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as { detail?: string }
-        throw new Error(body.detail || `No se pudo enviar el mensaje (${response.status}).`)
-      }
-      if (!response.body) throw new Error('El servidor no inició la respuesta en streaming.')
-
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-      let streamedContent = ''
-      let completedContent = ''
-
-      function processBuffer(final = false) {
-        const extracted = extractJsonObjects(buffer)
-        buffer = extracted.remainder
-        for (const event of extracted.events) {
-          const parsed = readRunEvent(event)
-          if (parsed.type.includes('ToolCallStarted')) {
-            setActivity(
-              parsed.toolName?.toLowerCase().includes('duck')
-                ? 'Buscando equivalencias e información nutricional…'
-                : 'Consultando el recetario y las herramientas disponibles…',
-            )
-          } else if (parsed.type.includes('ToolCallCompleted')) {
-            setActivity('Organizando la respuesta…')
-          }
-          if (parsed.type === 'RunContent' && parsed.content) {
-            streamedContent += parsed.content
-            updateAssistantMessage(streamedContent)
-          } else if (parsed.type === 'RunCompleted' && parsed.content) {
-            completedContent = parsed.content
-          }
-        }
-        if (final && !streamedContent && completedContent) {
-          updateAssistantMessage(completedContent)
-        }
-      }
-
-      while (true) {
-        const { done, value: chunk } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(chunk, { stream: true })
-        processBuffer()
-      }
-      buffer += decoder.decode()
-      processBuffer(true)
-      setActivity('')
 
       try {
-        const updatedSessions = await listSessions(token, user.id)
+        const updatedSessions = await listSessions(token)
         setSessions(updatedSessions)
       } catch (requestError) {
         setError(getErrorMessage(requestError))
@@ -646,21 +488,21 @@ function App() {
           ) : (
             sessions.map((session) => (
               <div
-                className={`session-row ${activeSessionId === session.session_id ? 'session-active' : ''}`}
-                key={session.session_id}
+                className={`session-row ${activeSessionId === session.thread_id ? 'session-active' : ''}`}
+                key={session.thread_id}
               >
-                <button className="session-select" onClick={() => void selectConversation(session.session_id)}>
+                <button className="session-select" onClick={() => void selectConversation(session.thread_id)}>
                   <span className="session-bullet" />
                   <span className="session-title">{sessionTitle(session)}</span>
                 </button>
                 <button
                   aria-label="Opciones de conversación"
                   className="session-more"
-                  onClick={() => setSessionMenuId(sessionMenuId === session.session_id ? '' : session.session_id)}
+                  onClick={() => setSessionMenuId(sessionMenuId === session.thread_id ? '' : session.thread_id)}
                 >
                   <MoreHorizontal size={17} />
                 </button>
-                {sessionMenuId === session.session_id && (
+                {sessionMenuId === session.thread_id && (
                   <div className="session-menu">
                     <button onClick={() => void handleRename(session)}><Pencil size={14} />Renombrar</button>
                     <button className="danger-action" onClick={() => void handleDelete(session)}><Trash2 size={14} />Eliminar</button>
@@ -727,14 +569,14 @@ function App() {
               <span>Chef Personal IA</span>
               <span className="topbar-divider">/</span>
               <span className="topbar-context">
-                {sessions.find((session) => session.session_id === activeSessionId)
-                  ? sessionTitle(sessions.find((session) => session.session_id === activeSessionId)!)
+                {sessions.find((session) => session.thread_id === activeSessionId)
+                  ? sessionTitle(sessions.find((session) => session.thread_id === activeSessionId)!)
                   : 'Nueva conversación'}
               </span>
             </div>
           </div>
           <div className="topbar-actions">
-            <span className="api-status"><span className="status-dot" /> AgentOS conectado</span>
+            <span className="api-status"><span className="status-dot" /> LangChain conectado</span>
             <button
               aria-label={theme === 'light' ? 'Activar tema oscuro' : 'Activar tema claro'}
               className="icon-button theme-toggle"
@@ -789,9 +631,25 @@ function App() {
                       {message.role === 'assistant' && !message.content ? (
                         <div className="thinking"><span /><span /><span /></div>
                       ) : message.role === 'assistant' ? (
-                        <div className="markdown-content">
-                          <ReactMarkdown>{message.content}</ReactMarkdown>
-                        </div>
+                        <>
+                          <div className="markdown-content">
+                            <ReactMarkdown>{message.content}</ReactMarkdown>
+                          </div>
+                          {message.sources && message.sources.length > 0 && (
+                            <div className="message-citations">
+                              <strong>Fuentes</strong>
+                              {message.sources.map((source) => (
+                                <span key={`${source.name}-${source.url || ''}`}>
+                                  {source.url ? (
+                                    <a href={source.url} rel="noreferrer" target="_blank">
+                                      {source.name}
+                                    </a>
+                                  ) : source.name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </>
                       ) : (
                         <p>{message.content}</p>
                       )}
